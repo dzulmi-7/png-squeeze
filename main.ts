@@ -1,10 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { createRequire } from 'node:module';
-const requireCjs = createRequire(import.meta.url);
-const zopfli = requireCjs('./vendor/zopfli.cjs');
-await zopfli.whenReady();
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -301,18 +297,8 @@ for (const id of readdirSync(I).sort()) {
 
   results.push({ id, width, height, best });
 }
-// Zopfli costs seconds on a 921 KB stream whatever it holds, so the 60 s wall is
-// spent where it pays: on the streams that came out smallest, the flat, palette
-// and grey ones. The choice reads the zlib-9 size already computed, so it is
-// deterministic for a given input.
-const iters = results.map(r => ((r.best.opts.idat?.length ?? Infinity) <= 60000 ? 1 : 0));
 for (let i = 0; i < results.length; i++) {
   const { id, width, height, best } = results[i];
-  if (iters[i] > 0) {
-  const zres = zopfli.compressZlib(Buffer.from(best.filtered), iters[i]);
-  const curIdat = best.opts.idat ?? deflateSync(Buffer.from(best.filtered), ZOPTS);
-  if (zres.length < curIdat.length) best.opts = { ...best.opts, idat: zres };
-  }
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'image.png'), pngFrom(best.ctype, width, height, best.filtered, best.opts));
 }
