@@ -140,12 +140,13 @@ function buildFiltered(px, width, height, bpp, mode) {
 }
 
 const ZOPTS = { level: 9, memLevel: 9, windowBits: 15, strategy: 0 };
-function defl(b) { return deflateSync(b, ZOPTS); }
+const SZOPTS = { level: 9, memLevel: 9, windowBits: 15, strategy: 0 };
+function defl(b) { return deflateSync(b, SZOPTS); }
 
 function encodeRGBLike(px, width, height, bpp) {
   // returns best {size, filtered} over filter modes
   let best = null;
-  const modes = bpp >= 3 ? [4, 5, 2, 1] : [5, 4, 2, 1, 0];
+  const modes = [0, 1, 2, 3, 4];
   for (const m of modes) {
     const f = buildFiltered(px, width, height, bpp, m);
     const z = defl(f);
@@ -185,7 +186,7 @@ function encodePalette(idx, order, width, height) {
   const stride = width;
   const px = idx;
   let best = null;
-  for (const m of [5, 4, 0, 1, 2]) {
+  for (const m of [5, 0, 4]) {
     const f = buildFiltered(px, width, height, 1, m);
     const z = defl(f);
     if (!best || z.length < best.size) best = { size: z.length, filtered: f, idat: z };
@@ -253,7 +254,7 @@ for (const id of readdirSync(I).sort()) {
     const e1 = encodePalette(a1.idx2, a1.order2, width, height);
     const t1 = trimTrns(a1.order2);
     const bytes1 = pngFrom(3, width, height, e1.filtered, { ...t1, idat: e1.idat });
-    if (!best || bytes1.length < best.bytes) best = { bytes: bytes1.length, ctype: 3, filtered: e1.filtered, opts: t1, order2: a1.order2, idx2: a1.idx2 };
+    if (!best || bytes1.length < best.bytes) best = { bytes: bytes1.length, ctype: 3, filtered: e1.filtered, opts: { ...t1, idat: e1.idat }, order2: a1.order2, idx2: a1.idx2 };
     // luminance-sorted ordering
     if (nColors > 8) {
       const byLum = [...Array(nColors).keys()].sort((a, b) => {
@@ -268,7 +269,7 @@ for (const id of readdirSync(I).sort()) {
       const e2 = encodePalette(a2.idx2, a2.order2, width, height);
       const t2 = trimTrns(a2.order2);
       const bytes2 = pngFrom(3, width, height, e2.filtered, { ...t2, idat: e2.idat });
-      if (bytes2.length < best.bytes) best = { bytes: bytes2.length, ctype: 3, filtered: e2.filtered, opts: t2, order2: a2.order2, idx2: a2.idx2 };
+      if (bytes2.length < best.bytes) best = { bytes: bytes2.length, ctype: 3, filtered: e2.filtered, opts: { ...t2, idat: e2.idat }, order2: a2.order2, idx2: a2.idx2 };
     }
   }
 
@@ -282,7 +283,7 @@ for (const id of readdirSync(I).sort()) {
     }
     const e = encodeRGBLike(gpx, width, height, ch);
     const bytes = pngFrom(allOpaque ? 0 : 4, width, height, e.filtered, { idat: e.idat });
-    if (!best || bytes.length < best.bytes) best = { bytes: bytes.length, ctype: allOpaque ? 0 : 4, filtered: e.filtered, opts: {} };
+    if (!best || bytes.length < best.bytes) best = { bytes: bytes.length, ctype: allOpaque ? 0 : 4, filtered: e.filtered, opts: { idat: e.idat } };
   }
 
   // candidate C: rgb / rgba
@@ -295,26 +296,23 @@ for (const id of readdirSync(I).sort()) {
     }
     const e = encodeRGBLike(cpx, width, height, ch);
     const bytes = pngFrom(ch === 3 ? 2 : 6, width, height, e.filtered, { idat: e.idat });
-    if (!best || bytes.length < best.bytes) best = { bytes: bytes.length, ctype: ch === 3 ? 2 : 6, filtered: e.filtered, opts: {} };
+    if (!best || bytes.length < best.bytes) best = { bytes: bytes.length, ctype: ch === 3 ? 2 : 6, filtered: e.filtered, opts: { idat: e.idat } };
   }
 
   results.push({ id, width, height, best });
 }
-// Deterministic global work budget: zopfli cost ~ bytes x iterations; keep the
-// whole set's total work bounded so a rich set still finishes inside the wall.
-let iters = results.map(r => { const L = r.best.filtered.length; return L > 2500000 ? 2 : L > 1200000 ? 3 : 8; });
-let work = 0;
-for (let i = 0; i < results.length; i++) work += results[i].best.filtered.length * iters[i];
-const WORK_CAP = 30e6;
-if (work > WORK_CAP) {
-  const f = WORK_CAP / work;
-  iters = iters.map(v => Math.max(1, Math.floor(v * f)));
-}
+// Zopfli costs seconds on a 921 KB stream whatever it holds, so the 60 s wall is
+// spent where it pays: on the streams that came out smallest, the flat, palette
+// and grey ones. The choice reads the zlib-9 size already computed, so it is
+// deterministic for a given input.
+const iters = results.map(r => ((r.best.opts.idat?.length ?? Infinity) <= 60000 ? 1 : 0));
 for (let i = 0; i < results.length; i++) {
   const { id, width, height, best } = results[i];
+  if (iters[i] > 0) {
   const zres = zopfli.compressZlib(Buffer.from(best.filtered), iters[i]);
   const curIdat = best.opts.idat ?? deflateSync(Buffer.from(best.filtered), ZOPTS);
   if (zres.length < curIdat.length) best.opts = { ...best.opts, idat: zres };
+  }
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'image.png'), pngFrom(best.ctype, width, height, best.filtered, best.opts));
 }
